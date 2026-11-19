@@ -346,6 +346,13 @@ private struct HomeRecordList: View {
             guard range.isSingleMonth, let start = range.start else { return 0 }
             return BudgetService.effectiveMonthlyBudget(records: queried, month: start, prefs: prefs)
         }()
+        let prevExpense: Double? = {
+            guard range.isSingleMonth, let start = range.start,
+                  let prevStart = calendar.date(byAdding: .month, value: -1, to: start) else { return nil }
+            let prevRecords = queried.filter { $0.date >= prevStart && $0.date < start }
+            guard !prevRecords.isEmpty else { return nil }
+            return prevRecords.filter { $0.countsAsExpense(includeRepayment: includeRepayment) }.reduce(0) { $0 + $1.amount }
+        }()
         let allCollapsed = !groups.isEmpty && groups.allSatisfy { collapsedDays.contains($0.day) }
 
         Group {
@@ -356,6 +363,7 @@ private struct HomeRecordList: View {
                     groups: groups,
                     income: income,
                     expense: expense,
+                    prevExpense: prevExpense,
                     budget: budget,
                     allCollapsed: allCollapsed
                 )
@@ -365,6 +373,7 @@ private struct HomeRecordList: View {
                     groups: groups,
                     income: income,
                     expense: expense,
+                    prevExpense: prevExpense,
                     budget: budget,
                     allCollapsed: allCollapsed
                 )
@@ -394,6 +403,7 @@ private struct HomeRecordList: View {
         groups: [DayGroup],
         income: Double,
         expense: Double,
+        prevExpense: Double?,
         budget: Double,
         allCollapsed: Bool
     ) -> some View {
@@ -414,6 +424,7 @@ private struct HomeRecordList: View {
                     balanceTitle: range.balanceTitle,
                     income: income,
                     expense: expense,
+                    prevExpense: prevExpense,
                     count: totalCount,
                     budget: budget,
                     hideAmounts: hideAmounts,
@@ -760,6 +771,7 @@ private struct HomeRecordList: View {
         groups: [DayGroup],
         income: Double,
         expense: Double,
+        prevExpense: Double?,
         budget: Double,
         allCollapsed: Bool
     ) -> some View {
@@ -770,6 +782,7 @@ private struct HomeRecordList: View {
                     balanceTitle: range.balanceTitle,
                     income: income,
                     expense: expense,
+                    prevExpense: prevExpense,
                     count: records.count,
                     budget: budget,
                     hideAmounts: hideAmounts,
@@ -1012,6 +1025,7 @@ struct SummaryCard: View {
     let balanceTitle: String
     let income: Double
     let expense: Double
+    var prevExpense: Double? = nil
     let count: Int
     let budget: Double
     let hideAmounts: Bool
@@ -1025,6 +1039,16 @@ struct SummaryCard: View {
     var onToggleHideAmounts: (() -> Void)? = nil
     var onResetToThisMonth: (() -> Void)? = nil
     @Environment(\.appTheme) private var theme
+
+    private var momDeltaRatio: Double? {
+        guard let prev = prevExpense, prev > 0.01 else { return nil }
+        return (expense - prev) / prev
+    }
+
+    private var savingsRate: Double? {
+        guard income > 0.01 else { return nil }
+        return (income - expense) / income
+    }
 
     var body: some View {
         if theme.isReceipt { receiptBody } else { defaultBody }
@@ -1142,6 +1166,47 @@ struct SummaryCard: View {
                     .animation(.snappy(duration: 0.22), value: hideAmounts)
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
+                if !hideAmounts && (momDeltaRatio != nil || savingsRate != nil) {
+                    HStack(spacing: 8) {
+                        if let mom = momDeltaRatio {
+                            let up = mom > 0.0005
+                            let sign = up ? "+" : ""
+                            Button {
+                                ReceiptHaptics.selection()
+                                onPrevious()
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: up ? "arrow.up.right" : "arrow.down.right")
+                                        .font(.system(size: 9, weight: .bold))
+                                    Text(String(format: "支出较上月 %@%.1f%%", sign, mom * 100))
+                                        .font(theme.labelFont)
+                                        .monospacedDigit()
+                                }
+                                .foregroundStyle(up ? theme.accent : theme.income)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 3).fill((up ? theme.accent : theme.income).opacity(0.10)))
+                                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder((up ? theme.accent : theme.income).opacity(0.4), lineWidth: 0.9))
+                            }
+                            .buttonStyle(ReceiptPressButtonStyle())
+                            .accessibilityIdentifier("home-mom-badge")
+                        }
+                        if let sr = savingsRate {
+                            let positive = sr >= 0
+                            Text(String(format: "结余率 %.1f%%", sr * 100))
+                                .font(theme.labelFont)
+                                .monospacedDigit()
+                                .foregroundStyle(positive ? theme.income : theme.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(RoundedRectangle(cornerRadius: 3).fill((positive ? theme.income : theme.accent).opacity(0.08)))
+                                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder((positive ? theme.income : theme.accent).opacity(0.35), lineWidth: 0.9))
+                                .accessibilityIdentifier("home-savings-rate")
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
 
             ThemedDashedRule()

@@ -97,7 +97,8 @@ struct RootView: View {
                 BillImportCenter.shared.consumePendingIfPossible(isLocked: false)
             }
             if phase == .active {
-                AppleIntelligenceExtractor.prewarm(vocabulary: IntentRecorder.ocrVocabulary())
+                // 端侧模型不再在每次进入前台预热：这里的词表取自真实库（防窥模式下也不对），
+                // 且每次激活都会新建一个模型会话，与识图会话抢 ANE。改为在进入「截屏识图」时预热。
                 Task { @MainActor in
                     if !SessionManager.shared.isDecoy {
                         if DataStore.syncStatus.isCloud { DataStore.dedupeCategories(in: DataStore.shared.mainContext) }

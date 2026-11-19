@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UIKit
 
 /// 搜索与筛选
 struct SearchView: View {
@@ -27,6 +28,7 @@ struct SearchView: View {
     @State private var selectedIDs: Set<UUID> = []
     @State private var showBatchDeleteConfirm = false
     @State private var showAdvancedFilters = false
+    @State private var copiedSummary = false
     @Environment(\.appTheme) private var theme
     @AppStorage(RepaymentSetting.key) private var repaymentAsExpense = false
     @AppStorage("search.sortOption") private var sortOptionRaw = SortOption.dateDesc.rawValue
@@ -105,6 +107,28 @@ struct SearchView: View {
             useDateRange = false
             minAmountText = ""
             maxAmountText = ""
+        }
+    }
+
+    private func copySearchSummary(results: [LedgerRecord], expense: Double, income: Double) {
+        let net = income - expense
+        let netText = (net >= 0 ? "+" : "-") + Money.format(abs(net))
+        var lines: [String] = [
+            "【简账 · 搜索流水汇总】",
+            "笔数：\(results.count) 笔 · 支出：\(Money.format(expense)) · 收入：\(Money.format(income)) · 净额：\(netText)"
+        ]
+        for r in results.prefix(10) {
+            let sign = r.kind == .income ? "+" : (r.kind == .expense ? "-" : "")
+            lines.append("• \(DateText.shortDate.string(from: r.date)) \(r.displayTitle)（\(r.categoryName)）\(sign)\(Money.format(r.amount))")
+        }
+        if results.count > 10 {
+            lines.append("…等共 \(results.count) 笔记录")
+        }
+        UIPasteboard.general.string = lines.joined(separator: "\n")
+        ReceiptHaptics.success()
+        withAnimation(.snappy(duration: 0.22)) { copiedSummary = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            withAnimation(.snappy(duration: 0.22)) { copiedSummary = false }
         }
     }
 
@@ -260,15 +284,49 @@ struct SearchView: View {
                         DatePicker("结束", selection: $toDate, in: fromDate..., displayedComponents: .date)
                     }
 
-                    HStack {
-                        Text("金额")
-                        TextField("最小", text: $minAmountText)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.center)
-                        Text("—").foregroundStyle(.secondary)
-                        TextField("最大", text: $maxAmountText)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.center)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("金额")
+                            TextField("最小", text: $minAmountText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.center)
+                            Text("—").foregroundStyle(.secondary)
+                            TextField("最大", text: $maxAmountText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.center)
+                        }
+                        HStack(spacing: 6) {
+                            Text("快捷区间")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            ForEach([("<50", "", "50"), ("50-200", "50", "200"), ("≥200", "200", ""), ("≥1000", "1000", "")], id: \.0) { label, lo, hi in
+                                let active = minAmountText == lo && maxAmountText == hi
+                                Button {
+                                    ReceiptHaptics.selection()
+                                    withAnimation(.snappy(duration: 0.22)) {
+                                        if active {
+                                            minAmountText = ""
+                                            maxAmountText = ""
+                                        } else {
+                                            minAmountText = lo
+                                            maxAmountText = hi
+                                        }
+                                    }
+                                } label: {
+                                    Text(label)
+                                        .font(.caption2.weight(active ? .semibold : .regular))
+                                        .foregroundStyle(active ? Color.themeAccent : .secondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            Capsule()
+                                                .fill(active ? Color.themeAccent.opacity(0.14) : Color.secondary.opacity(0.10))
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("search-amount-preset-\(label)")
+                            }
+                        }
                     }
                 }
 
@@ -307,6 +365,22 @@ struct SearchView: View {
                         }
                         Text("净额 \(netText)")
                             .foregroundStyle(.secondary)
+                        Button {
+                            copySearchSummary(results: results, expense: expense, income: income)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: copiedSummary ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text(copiedSummary ? "已复制" : "复制汇总")
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(copiedSummary ? Color.themeIncome : Color.themeAccent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill((copiedSummary ? Color.themeIncome : Color.themeAccent).opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("search-copy-summary")
                     }
                     .font(.caption.monospacedDigit())
                     .contentTransition(.numericText())

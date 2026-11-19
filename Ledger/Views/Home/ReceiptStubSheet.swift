@@ -15,6 +15,7 @@ struct ReceiptStubSheet: View {
         case stub
         case edit
         case prefill(RecordPrefill)
+        case recurring
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -24,6 +25,7 @@ struct ReceiptStubSheet: View {
     @State private var showDeleteConfirm = false
     @State private var didTriggerAction = false
     @State private var voucherAppeared = false
+    @State private var relatedSummary: String? = nil
     @State private var mode: Mode = .stub
     @State private var detent: PresentationDetent
     private let stubDetent: PresentationDetent
@@ -66,6 +68,10 @@ struct ReceiptStubSheet: View {
                 RecordEditorView(record: record)
             case .prefill(let p):
                 RecordEditorView(record: nil, initialDate: p.date, initialKind: p.kind, prefill: p)
+            case .recurring:
+                NavigationStack {
+                    RecurringEditorView(rule: nil, template: record)
+                }
             }
         }
         .presentationDetents([stubDetent, .large], selection: $detent)
@@ -139,10 +145,27 @@ struct ReceiptStubSheet: View {
                     if !record.merchant.isEmpty && record.merchant != record.displayTitle {
                         stubRow("商户", record.merchant)
                     }
+                    if let relatedSummary {
+                        stubRow(record.merchant.isEmpty ? "同类累计" : "同商户累计", relatedSummary)
+                    }
                     HStack(spacing: 6) {
                         ReceiptLabelText(text: "记录来源", color: theme.faint)
                         DotLeader(color: theme.rule)
                         sourceBadge
+                        if record.kind.countsInStats {
+                            Button {
+                                triggerRecurring()
+                            } label: {
+                                Text("[↻ 设为周期]")
+                                    .font(theme.labelFont)
+                                    .foregroundStyle(theme.ink)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(theme.rule, lineWidth: 1))
+                            }
+                            .buttonStyle(ReceiptPressButtonStyle())
+                            .accessibilityIdentifier("stub-recurring")
+                        }
                     }
                     ThemedDashedRule()
                     HStack(spacing: 8) {
@@ -267,6 +290,9 @@ struct ReceiptStubSheet: View {
                 .padding(.bottom, 12)
             }
             .onAppear {
+                if relatedSummary == nil {
+                    relatedSummary = Self.computeRelatedSummary(for: record, in: context)
+                }
                 guard !voucherAppeared else { return }
                 if reduceMotion {
                     voucherAppeared = true
@@ -358,6 +384,34 @@ struct ReceiptStubSheet: View {
             detent = .large
             mode = .prefill(RecordPrefill.refund(from: record, refundCategoryID: catID, date: newDate))
         }
+    }
+
+    private func triggerRecurring() {
+        guard !didTriggerAction else { return }
+        didTriggerAction = true
+        ReceiptHaptics.lightImpact()
+        withAnimation(.snappy(duration: 0.24)) {
+            detent = .large
+            mode = .recurring
+        }
+    }
+
+    private static func computeRelatedSummary(for record: LedgerRecord, in context: ModelContext) -> String? {
+        guard record.kind.countsInStats else { return nil }
+        let kindRaw = record.kindRaw
+        let merchant = record.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        let catName = record.categoryName
+        let all = (try? context.fetch(FetchDescriptor<LedgerRecord>())) ?? []
+        let matched = all.filter { r in
+            guard r.kindRaw == kindRaw else { return false }
+            if !merchant.isEmpty {
+                return r.merchant.trimmingCharacters(in: .whitespacesAndNewlines) == merchant
+            }
+            return r.categoryName == catName
+        }
+        guard matched.count > 1 else { return nil }
+        let sum = matched.reduce(0.0) { $0 + $1.amount }
+        return "\(matched.count) 笔 · 共 \(Money.compact(sum))"
     }
 
     private var amountColor: Color {

@@ -22,11 +22,17 @@ struct AssetsView: View {
     }
 
     struct AccountRecordTarget: Identifiable {
-        let account: LedgerAccount
+        /// 只存账户 UUID（不持有 SwiftData 对象）：sheet 关闭前视图可能重建，持有模型会在
+        /// 取 sheet 内容时访问到已失效的快照。
+        /// 4.3 (89)：sheet 内容只由这里的不可变快照构建，**呈现期不读 @Query**。呈现时读
+        /// `accounts` 会让「呈现视图的 body」成为 sheet 首次布局的依赖，叠加同一触摸事务里
+        /// 置位就会在布局里反复重入，主线程栈被打穿（build 86–88「立即还款」SIGSEGV）。
+        /// 账户解析交给 RecordEditorView / ReceiptCashierView 自己的 @Query（在它们 body 内解析）。
+        let accountID: UUID
         let kind: RecordKind
         /// 长按信用卡「还款」：直接进入支出 · 信用卡还款
         var repay = false
-        var id: String { account.id.uuidString + kind.rawValue + (repay ? "-repay" : "") }
+        var id: String { accountID.uuidString + kind.rawValue + (repay ? "-repay" : "") }
     }
 
     struct NetWorthPoint: Identifiable {
@@ -168,10 +174,11 @@ struct AssetsView: View {
                 }
             }
             .sheet(item: $recordTarget) { t in
+                // 呈现期纯构建：只用 t 的不可变快照，不在这里读 accounts(@Query)
                 if t.repay {
-                    RecordEditorView(record: nil, initialKind: .expense, repayCardID: t.account.id)
+                    RecordEditorView(record: nil, initialKind: .expense, repayCardID: t.accountID)
                 } else {
-                    RecordEditorView(record: nil, initialKind: t.kind, presetAccountID: t.account.id)
+                    RecordEditorView(record: nil, initialKind: t.kind, presetAccountID: t.accountID)
                 }
             }
             .navigationDestination(isPresented: $showDemoAccount) {
@@ -185,7 +192,7 @@ struct AssetsView: View {
                 }
                 if ScreenshotDemo.screen == "cardrepayment", recordTarget == nil,
                    let card = activeAccounts.first(where: { $0.type == .credit }) {
-                    recordTarget = AccountRecordTarget(account: card, kind: .expense, repay: true)
+                    recordTarget = AccountRecordTarget(accountID: card.id, kind: .expense, repay: true)
                 }
                 if ScreenshotDemo.screen == "account", !showDemoAccount,
                    let target = activeAccounts.first(where: { $0.type == .credit }) ?? activeAccounts.first {
@@ -282,6 +289,11 @@ struct AssetsView: View {
                     disposable: social.isEmpty ? nil : totalAssets - socialIncluded,
                     hidden: $hideAmounts
                 )
+
+                let upcomingRepay = upcomingRepaymentItems(active: active, balances: balances)
+                if !upcomingRepay.isEmpty {
+                    upcomingRepaymentBanner(items: upcomingRepay)
+                }
 
                 if active.isEmpty {
                     ThemedEmptyState(
@@ -386,6 +398,78 @@ struct AssetsView: View {
             .padding(.bottom, 16)
         }
         .themedScreenBackground()
+    }
+
+    struct UpcomingRepaymentItem: Identifiable {
+        let account: LedgerAccount
+        let debt: Double
+        let days: Int
+        var id: UUID { account.id }
+    }
+
+    private func upcomingRepaymentItems(active: [LedgerAccount], balances: [UUID: Double]) -> [UpcomingRepaymentItem] {
+        var result: [UpcomingRepaymentItem] = []
+        for acc in active where acc.type.isLiability {
+            let debt = max(0, -(balances[acc.id] ?? 0))
+            guard debt > 0.004, let days = acc.daysUntilRepayment(), days <= 7 else { continue }
+            result.append(UpcomingRepaymentItem(account: acc, debt: debt, days: days))
+        }
+        return result.sorted { a, b in
+            if a.days != b.days { return a.days < b.days }
+            return a.debt > b.debt
+        }
+    }
+
+    private func upcomingRepaymentBanner(items: [UpcomingRepaymentItem]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("近期还款提醒 · DUE SOON")
+                    .font(theme.labelFont.weight(.semibold))
+                    .foregroundStyle(theme.accent)
+                Spacer()
+                Text("\(items.count) 张待还")
+                    .font(theme.labelFont)
+                    .foregroundStyle(theme.faint)
+            }
+            .accessibilityIdentifier("assets-upcoming-repay-banner")
+            ForEach(items) { item in
+                let dueLabel = item.days == 0 ? "今日还款日" : (item.days == 1 ? "明日还款日" : "\(item.days) 天后到期")
+                // 值类型快照：延后置位时不碰 SwiftData 模型（账户可能在等待窗口里被删/合并）
+                let cardID = item.account.id
+                let daysLeft = item.days
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.account.name)
+                            .font(theme.metaFont.weight(.medium))
+                            .foregroundStyle(theme.ink)
+                        Text("\(dueLabel) · 欠 \(Money.masked(item.debt, hidden: hideAmounts))")
+                            .font(theme.labelFont)
+                            .foregroundStyle(item.days <= 2 ? theme.accent : theme.faint)
+                    }
+                    Spacer()
+                    Button {
+                        ReceiptHaptics.lightImpact()
+                        RunLog.shared.log(.info, "repay-now", "近期还款提醒：点立即还款（\(daysLeft) 天后到期）")
+                        // 与长按菜单同一个 defer helper：绝不在按钮 action（同一次触摸 / 滚动事务）里
+                        // 改 recordTarget，先让本次布局与转场结束再呈现（4.3 (89) 栈溢出修复）
+                        present(after: AssetsView.buttonPresentDelay) {
+                            recordTarget = AccountRecordTarget(accountID: cardID, kind: .expense, repay: true)
+                        }
+                    } label: {
+                        Text("立即还款")
+                            .font(theme.labelFont.weight(.semibold))
+                            .foregroundStyle(theme.paper)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(theme.accent))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("assets-repay-now-\(cardID.uuidString)")
+                }
+            }
+        }
+        .padding(12)
+        .receiptSurface(theme)
     }
 
     private func receiptAccountSheet(
@@ -614,22 +698,22 @@ struct AssetsView: View {
                 Label(a.type.isLiability ? "修改欠款" : "修改余额", systemImage: "pencil.circle")
             }
             if a.type.isLiability {
-                Button { present { recordTarget = AccountRecordTarget(account: a, kind: .expense, repay: true) } } label: {
+                Button { present { recordTarget = AccountRecordTarget(accountID: a.id, kind: .expense, repay: true) } } label: {
                     Label("还款", systemImage: LedgerRecord.repaymentIcon)
                 }
                 .accessibilityIdentifier("menu-repay")
             }
             Divider()
             if a.type.isSocialSecurity {
-                Button { present { recordTarget = AccountRecordTarget(account: a, kind: .contribution) } } label: {
+                Button { present { recordTarget = AccountRecordTarget(accountID: a.id, kind: .contribution) } } label: {
                     Label("缴存", systemImage: "tray.and.arrow.down")
                 }
             } else {
-                Button { present { recordTarget = AccountRecordTarget(account: a, kind: .expense) } } label: {
+                Button { present { recordTarget = AccountRecordTarget(accountID: a.id, kind: .expense) } } label: {
                     Label("记一笔", systemImage: "square.and.pencil")
                 }
             }
-            Button { present { recordTarget = AccountRecordTarget(account: a, kind: .transfer) } } label: {
+            Button { present { recordTarget = AccountRecordTarget(accountID: a.id, kind: .transfer) } } label: {
                 Label(a.type == .housingFund ? "提取 / 转账" : "转账",
                       systemImage: "arrow.left.arrow.right")
             }
@@ -641,11 +725,18 @@ struct AssetsView: View {
         }
     }
 
-    /// 从长按菜单里弹 sheet：等菜单（带预览）收起动画结束再设状态。
-    /// 菜单还在收起时就 present，iOS 26/27 上 sheet 会被菜单的退场转场一起带走（闪一下就消失）。
-    /// 3.8 (29)：CI / iOS 26 上菜单退场偶发 >0.7s，提到 1.0s
-    private func present(_ action: @escaping () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: action)
+    /// 弹 sheet 的**唯一**入口：把「置 sheet 状态」推迟到当前触摸 / 滚动 / 菜单退场事务结束之后。
+    /// 绝不能在按钮 action 或 body 求值里同步（或只 main.async 一跳）置位：此时滚动容器仍在
+    /// 触摸事务中，sheet 首次布局会重入呈现视图的布局，主线程栈被打穿（SIGSEGV / 16KB guard page）。
+    /// - 长按菜单：还要等菜单（带预览）收起动画结束，否则 iOS 26/27 上 sheet 会被菜单退场转场
+    ///   一起带走（闪一下就消失）；3.8 (29) CI 上偶发 >0.7s，取 1.0s。
+    /// - 普通按钮：只需跳出本次触摸事务，取 0.35s（4.3 (89)）。
+    static let menuDismissDelay: TimeInterval = 1.0
+    static let buttonPresentDelay: TimeInterval = 0.35
+
+    private func present(after delay: TimeInterval = AssetsView.menuDismissDelay,
+                         _ action: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
     }
 
     private func groups(_ list: [LedgerAccount], liability: Bool) -> [TypeGroup] {

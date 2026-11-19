@@ -192,6 +192,9 @@ enum AppleIntelligenceExtractor {
     nonisolated(unsafe) private static var inFlight = false
     nonisolated(unsafe) private static var inFlightSince = Date.distantPast
     nonisolated(unsafe) private static var lastPrewarm: Date?
+    /// 预热是否已经在跑：并发的 LanguageModelSession 创建 / prewarm() 会同时抢 ANE，
+    /// 真机上偶发 EXC_BAD_ACCESS（模拟器 FoundationModels 不可用，测不到）。同刻只允许一个。
+    nonisolated(unsafe) private static var prewarming = false
     nonisolated(unsafe) private static var warmSession: AnyObject?
     nonisolated(unsafe) private static var cachedPrepared: PreparedModelSession?
 
@@ -219,13 +222,27 @@ enum AppleIntelligenceExtractor {
                                         accounts: vocabulary.accounts, level: level)
     }
 
-    /// 预加载模型（App 回到前台 / 打开记一笔时调用）：直接按用户词表异步预热并缓存会话，选图期间完成 KV 预计算，避免阻塞主线程或与 Vision OCR 争抢 ANE
+    /// 预加载端侧模型（只在进入「截屏识图」时调用）：按用户词表异步预热并缓存会话，选图期间完成 KV 预计算。
+    /// 单飞：同一时刻只跑一个预热，且识别进行中不预热（并发的会话创建 / prewarm() 会抢 ANE）。
     static func prewarm(vocabulary: OCRVocabulary? = nil) {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             guard OCREngineSetting.preferAppleIntelligence else { return }
+            // 单飞 + 不打断识别：并发的会话创建 / prewarm() 会同时抢 ANE，
+            // 真机上偶发 EXC_BAD_ACCESS；识别进行中预热还会和新会话并发（日志里大量 cancelled）。
+            stateLock.lock()
+            if prewarming || inFlight {
+                stateLock.unlock()
+                return
+            }
+            prewarming = true
+            stateLock.unlock()
             let vocabCopy = vocabulary
+            let started = Date()
             Task.detached(priority: .utility) {
+                defer {
+                    stateLock.lock(); prewarming = false; stateLock.unlock()
+                }
                 guard AppleIntelligenceStatus.current.isAvailable else { return }
                 let level = PromptLevel.initial(thermalSerious: thermalSerious)
                 if let vocab = vocabCopy {
@@ -237,6 +254,9 @@ enum AppleIntelligenceExtractor {
                     }
                     lastPrewarm = Date()
                     stateLock.unlock()
+                    // 会话创建 / 预热在真机上可能直接崩溃在本机模型框架里：
+                    // 先落一条日志，崩溃时日志里至少知道死在预热（此前预热全程无痕迹）
+                    RunLog.shared.log(.info, "prewarm-start", "预热会话：级别 \(level.title)，指令 \(ins.count) 字")
                     let session = LanguageModelSession(instructions: ins)
                     session.prewarm()
                     let prep = PreparedModelSession(level: level, instructions: ins, session: session, wasPrewarmed: true)
@@ -244,6 +264,7 @@ enum AppleIntelligenceExtractor {
                     cachedPrepared = prep
                     warmSession = session
                     stateLock.unlock()
+                    RunLog.shared.log(.info, "prewarm-done", "预热完成，用时 \(Int(Date().timeIntervalSince(started) * 1000)) ms")
                     return
                 }
                 stateLock.lock()
@@ -251,9 +272,11 @@ enum AppleIntelligenceExtractor {
                 if !recent { lastPrewarm = Date() }
                 stateLock.unlock()
                 guard !recent else { return }
+                RunLog.shared.log(.info, "prewarm-start", "预热会话（无词表）")
                 let session = LanguageModelSession(instructions: "从支付截图OCR提取交易。")
                 session.prewarm()
                 stateLock.lock(); warmSession = session; stateLock.unlock()
+                RunLog.shared.log(.info, "prewarm-done", "预热完成，用时 \(Int(Date().timeIntervalSince(started) * 1000)) ms")
             }
         }
         #endif

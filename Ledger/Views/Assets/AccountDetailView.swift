@@ -55,6 +55,11 @@ struct AccountDetailView: View {
         case 1: byKind = entries.filter { $0.kind == .expense }
         case 2: byKind = entries.filter { $0.kind == .income || $0.kind == .contribution }
         case 3: byKind = entries.filter { $0.kind == .transfer || $0.kind == .adjustment }
+        case 4: byKind = entries.filter { $0.amount >= 100 }
+        case 5:
+            let cal = DateText.calendar
+            let now = Date()
+            byKind = entries.filter { cal.isDate($0.date, equalTo: now, toGranularity: .month) }
         default: byKind = entries
         }
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -169,8 +174,8 @@ struct AccountDetailView: View {
                             let eff = r.effect(on: account)
                             return eff < 0 ? sum + abs(eff) : sum
                         }
-                        HStack(spacing: 6) {
-                            ForEach([(0, "全部"), (1, "支出"), (2, "收入"), (3, "转账")], id: \.0) { tag, label in
+                        HStack(spacing: 5) {
+                            ForEach([(0, "全部"), (5, "本月"), (1, "支出"), (2, "收入"), (3, "转账"), (4, "大额≥100")], id: \.0) { tag, label in
                                 let selected = txFilter == tag
                                 Button {
                                     ReceiptHaptics.selection()
@@ -178,26 +183,37 @@ struct AccountDetailView: View {
                                 } label: {
                                     Text(label)
                                         .font(theme.labelFont)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                         .foregroundStyle(selected ? theme.accent : theme.faint)
-                                        .padding(.horizontal, 8)
+                                        .padding(.horizontal, 7)
                                         .padding(.vertical, 4)
                                         .background(RoundedRectangle(cornerRadius: 3).fill(selected ? theme.accent.opacity(0.1) : Color.clear))
                                         .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(selected ? theme.accent.opacity(0.55) : theme.rule, lineWidth: 1))
-                                        .scaleEffect(selected ? 1.03 : 1.0)
+                                        .contentShape(Rectangle())
                                 }
-                                .buttonStyle(ReceiptPressButtonStyle())
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("account-tx-filter-\(tag)")
                             }
-                            Spacer()
-                            let netFlow = inflow - outflow
-                            Text("流入 \(Money.masked(inflow, hidden: hideAmounts)) · 流出 \(Money.masked(outflow, hidden: hideAmounts)) · 净 \(netFlow >= 0 ? "+" : "-")\(Money.masked(abs(netFlow), hidden: hideAmounts))")
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 5)
+
+                        let netFlow = inflow - outflow
+                        HStack {
+                            Text("流入 \(Money.masked(inflow, hidden: hideAmounts)) · 流出 \(Money.masked(outflow, hidden: hideAmounts))")
                                 .font(theme.labelFont)
                                 .monospacedDigit()
                                 .foregroundStyle(theme.faint)
-                                .contentTransition(.numericText())
-                                .animation(.snappy(duration: 0.22), value: inflow + outflow)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
+                            Spacer()
+                            Text("净 \(netFlow >= 0 ? "+" : "-")\(Money.masked(abs(netFlow), hidden: hideAmounts))")
+                                .font(theme.labelFont.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(netFlow >= 0 ? theme.income : theme.accent)
                         }
+                        .contentTransition(.numericText())
+                        .animation(.snappy(duration: 0.22), value: inflow + outflow)
                         .padding(.horizontal, 14)
                         .padding(.bottom, 6)
 
@@ -231,10 +247,27 @@ struct AccountDetailView: View {
                         .padding(.horizontal, 14)
 
                     if entries.isEmpty {
-                        Text(totalCount == 0 ? "还没有关联到这个账户的记录" : "该分类下暂无记录")
-                            .font(theme.serifLabelFont)
-                            .foregroundStyle(theme.faint)
-                            .padding(16)
+                        HStack {
+                            Text(totalCount == 0 ? "还没有关联到这个账户的记录" : "当前筛选条件下暂无记录")
+                                .font(theme.serifLabelFont)
+                                .foregroundStyle(theme.faint)
+                            Spacer()
+                            if totalCount > 0 {
+                                Button {
+                                    ReceiptHaptics.selection()
+                                    withAnimation(.snappy(duration: 0.22)) {
+                                        txFilter = 0
+                                        searchText = ""
+                                    }
+                                } label: {
+                                    Text("重置筛选")
+                                        .font(theme.labelFont)
+                                        .foregroundStyle(theme.accent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(16)
                     } else {
                         ForEach(Array(entries.enumerated()), id: \.element.id) { idx, r in
                             Button { stubRecord = r } label: {

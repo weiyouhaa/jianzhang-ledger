@@ -142,6 +142,11 @@ struct RecurringListView: View {
     private func row(_ rule: RecurringRule, next: Date?, keys: [String: [LedgerRecord]]) -> some View {
         let category = categories.first(where: { $0.id.uuidString == rule.categoryID })
         let overdue = !rule.autoCreate && next.map { $0 < Date() && !RecurringEngine.isPaid(rule, occurrence: $0, keys: keys) } == true
+        let cal = DateText.calendar
+        let daysUntil: Int? = (!rule.isPaused && next != nil)
+            ? cal.dateComponents([.day], from: cal.startOfDay(for: Date()), to: cal.startOfDay(for: next!)).day
+            : nil
+        let isDueSoon = (daysUntil != nil && daysUntil! >= 0 && daysUntil! <= 3) || overdue
         return HStack(spacing: 12) {
             if rule.kind == .transfer {
                 CategoryIcon(icon: "arrow.left.arrow.right", color: Color(hex: "#30B0C7"), size: 38)
@@ -159,18 +164,42 @@ struct RecurringListView: View {
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(Capsule().fill((rule.autoCreate ? Color.themeIncome : Color.orange).opacity(0.15)))
                         .foregroundStyle(rule.autoCreate ? Color.themeIncome : Color.orange)
+                    if isDueSoon {
+                        Text(overdue ? "待付" : "近期到期")
+                            .font(.ui(.caption2).weight(.semibold))
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.themeAccent.opacity(0.14)))
+                            .foregroundStyle(Color.themeAccent)
+                    }
                     if rule.remindEnabled { Image(systemName: "bell.fill").font(.ui(.caption2)).foregroundStyle(.secondary) }
                 }
                 Text(rule.spec.description(calendar: DateText.calendar) + " · " + nextText(next, paused: rule.isPaused, overdue: overdue))
                     .font(.ui(.caption))
-                    .foregroundStyle(overdue ? Color.orange : Color.secondary)
+                    .foregroundStyle(isDueSoon ? Color.orange : Color.secondary)
             }
             Spacer()
-            Text(rule.kind.sign + Money.format(rule.amount))
-                .font(.ui(.callout).weight(.semibold).monospacedDigit())
-                .foregroundStyle(rule.kind == .income ? Color.themeIncome
-                                 : (rule.kind == .contribution ? Color(hex: "#E8A33D")
-                                    : (rule.kind == .transfer ? Color.secondary : Color.primary)))
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(rule.kind.sign + Money.format(rule.amount))
+                    .font(.ui(.callout).weight(.semibold).monospacedDigit())
+                    .foregroundStyle(rule.kind == .income ? Color.themeIncome
+                                     : (rule.kind == .contribution ? Color(hex: "#E8A33D")
+                                        : (rule.kind == .transfer ? Color.secondary : Color.primary)))
+                if !rule.autoCreate && isDueSoon {
+                    Button {
+                        ReceiptHaptics.lightImpact()
+                        prefillTarget = makePrefill(from: rule)
+                    } label: {
+                        Text("记一笔")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.themeAccent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.themeAccent.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("recurring-quick-record-\(rule.name)")
+                }
+            }
         }
         .opacity(rule.isPaused ? 0.5 : 1)
     }

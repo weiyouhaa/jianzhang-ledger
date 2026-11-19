@@ -21,6 +21,7 @@ struct StatsView: View {
     @State private var selectedPieID: String?
     @State private var selectedTrendDate: Date?
     @State private var selectedCompareDate: Date?
+    @State private var stubRecord: LedgerRecord?
 
     enum Period: String, CaseIterable, Identifiable {
         case month = "月度"
@@ -57,6 +58,18 @@ struct StatsView: View {
         }
     }
 
+    private var prevRange: (start: Date, end: Date) {
+        let r = range
+        switch period {
+        case .month:
+            let ps = calendar.date(byAdding: .month, value: -1, to: r.start) ?? r.start
+            return (ps, r.start)
+        case .year:
+            let ps = calendar.date(byAdding: .year, value: -1, to: r.start) ?? r.start
+            return (ps, r.start)
+        }
+    }
+
     private var periodTitle: String {
         period == .month ? DateText.month.string(from: anchor) : DateText.year.string(from: anchor)
     }
@@ -65,6 +78,7 @@ struct StatsView: View {
 
     var body: some View {
         let r = range
+        let pr = prevRange
         // 转账与余额校准不计入统计
         let inc = repaymentAsExpense
         let periodRecords = allRecords.filter { $0.date >= r.start && $0.date < r.end && $0.statsKind(includeRepayment: inc) != nil }
@@ -74,6 +88,11 @@ struct StatsView: View {
         let trend = trendPoints(kindRecords, kindTitle: kind.title)
         let expense = periodRecords.filter { $0.statsKind(includeRepayment: inc) == .expense }.reduce(0) { $0 + $1.amount }
         let income = periodRecords.filter { $0.kind == .income }.reduce(0) { $0 + $1.amount }
+        let prevExpense = allRecords
+            .filter { $0.date >= pr.start && $0.date < pr.end && $0.statsKind(includeRepayment: inc) == .expense }
+            .reduce(0) { $0 + $1.amount }
+        let popDelta: Double? = prevExpense > 0 ? (expense - prevExpense) / prevExpense : nil
+        let maxRecord = kindRecords.max(by: { $0.amount < $1.amount })
 
         NavigationStack {
             ScrollView {
@@ -98,7 +117,7 @@ struct StatsView: View {
 
                     periodNavigator
 
-                    overviewCard(expense: expense, income: income, count: periodRecords.count)
+                    overviewCard(expense: expense, income: income, count: periodRecords.count, popDelta: popDelta, maxRecord: maxRecord)
 
                     if theme.isReceipt {
                         ReceiptSegmentedControl(
@@ -155,6 +174,9 @@ struct StatsView: View {
             .onChange(of: period) { _, _ in clearChartSelection() }
             .onChange(of: kind) { _, _ in clearChartSelection() }
             .onChange(of: anchor) { _, _ in clearChartSelection() }
+            .sheet(item: $stubRecord) { rec in
+                ReceiptStubSheet(record: rec)
+            }
         }
     }
 
@@ -272,7 +294,13 @@ struct StatsView: View {
         .symbolRenderingMode(.hierarchical)
     }
 
-    private func overviewCard(expense: Double, income: Double, count: Int) -> some View {
+    private func overviewCard(
+        expense: Double,
+        income: Double,
+        count: Int,
+        popDelta: Double?,
+        maxRecord: LedgerRecord?
+    ) -> some View {
         let days = max(1, daysElapsed())
         return card(slot: true) {
             VStack(spacing: 14) {
@@ -323,6 +351,75 @@ struct StatsView: View {
                     StatBlock(title: "记账笔数", value: "\(count) 笔", alignment: .trailing)
                         .contentTransition(.numericText(value: Double(count)))
                         .animation(.snappy(duration: 0.26), value: count)
+                }
+                overviewInsightFooter(popDelta: popDelta, maxRecord: maxRecord)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func overviewInsightFooter(popDelta: Double?, maxRecord: LedgerRecord?) -> some View {
+        if popDelta != nil || maxRecord != nil {
+            if theme.isReceipt {
+                ThemedDashedRule()
+            } else {
+                Divider()
+            }
+            HStack(spacing: 8) {
+                if let delta = popDelta {
+                    let pct = Int((delta * 100).rounded())
+                    let prefix = period == .month ? "支出较上月" : "支出较上年"
+                    let sign = pct > 0 ? "+" : ""
+                    let tint: Color = pct > 0
+                        ? (theme.isReceipt ? theme.accent : .orange)
+                        : (theme.isReceipt ? theme.income : .green)
+                    Button {
+                        ReceiptHaptics.selection()
+                        shift(-1)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: pct > 0 ? "arrow.up.right" : (pct < 0 ? "arrow.down.right" : "equal"))
+                                .font(.system(size: 10, weight: .bold))
+                            Text(pct == 0 ? "\(prefix)持平" : "\(prefix) \(sign)\(pct)%")
+                                .font(theme.labelFont)
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(tint.opacity(0.10))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("stats-pop-delta")
+                }
+                Spacer(minLength: 4)
+                if let rec = maxRecord {
+                    let label = rec.merchant.isEmpty ? (rec.category?.name ?? rec.kind.title) : rec.merchant
+                    Button {
+                        ReceiptHaptics.selection()
+                        stubRecord = rec
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("单笔之最 · \(label) \(Money.masked(rec.amount, hidden: hideAmounts))")
+                                .font(theme.labelFont)
+                                .foregroundStyle(theme.ink)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(theme.faint)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(theme.rule.opacity(0.45))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("stats-max-record-button")
                 }
             }
         }

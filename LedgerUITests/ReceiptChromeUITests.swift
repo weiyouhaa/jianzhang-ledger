@@ -156,4 +156,59 @@ final class ReceiptChromeUITests: XCTestCase {
 
         app.terminate()
     }
+
+    /// 4.3 (77)~(86) 十个全维度（业务+UI+UX）迭代版本自测
+    func testBusinessUIUXIterations77To86() {
+        let app = launch("home")
+
+        // 1) 明细页存根包含「设为周期」快捷标签（4.3 (78)）
+        let firstRow = app.buttons["record-row"].firstMatch
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 8))
+        firstRow.tap()
+        let stubRecurring = app.buttons["stub-recurring"].firstMatch
+        XCTAssertTrue(stubRecurring.waitForExistence(timeout: 5), "凭条存根缺少「设为周期」入口")
+        app.buttons["完成"].firstMatch.tap()
+        XCTAssertTrue(stubRecurring.waitForNonExistence(timeout: 5))
+
+        // 2) 搜索页一键复制汇总 + 快捷金额区间预设（4.3 (83)）
+        app.buttons["home-search"].firstMatch.tap()
+        let copyBtn = app.buttons["search-copy-summary"].firstMatch
+        XCTAssertTrue(copyBtn.waitForExistence(timeout: 5), "搜索页缺少「复制汇总」按钮")
+        copyBtn.tap()
+        app.buttons["search-advanced-toggle"].firstMatch.tap()
+        let presetBtn = app.buttons["search-amount-preset-<50"].firstMatch
+        XCTAssertTrue(presetBtn.waitForExistence(timeout: 5), "搜索页缺少快捷金额区间胶囊")
+        presetBtn.tap()
+        presetBtn.tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // 3) 统计页「单笔之最」穿透小票存根（4.3 (79)）
+        app.tabBars.buttons["统计"].firstMatch.tap()
+        let maxRecBtn = app.buttons["stats-max-record-button"].firstMatch
+        XCTAssertTrue(maxRecBtn.waitForExistence(timeout: 6), "统计页缺少「单笔之最」穿透胶囊")
+        maxRecBtn.tap()
+        let stubKeep = app.buttons["stub-keep"].firstMatch
+        XCTAssertTrue(stubKeep.waitForExistence(timeout: 5), "点击统计页「单笔之最」未弹出存根")
+        stubKeep.tap()
+        XCTAssertTrue(stubKeep.waitForNonExistence(timeout: 5))
+
+        // 4) 账户详情页「本月」与「大额≥100」筛选胶囊（4.3 (82)）
+        app.tabBars.buttons["资产"].firstMatch.tap()
+        let acc = app.descendants(matching: .any).matching(identifier: "account-微信").firstMatch
+        XCTAssertTrue(acc.waitForExistence(timeout: 8))
+        acc.tap()
+        let bigFilter = app.buttons["account-tx-filter-4"].firstMatch
+        XCTAssertTrue(bigFilter.waitForExistence(timeout: 5), "账户详情缺少「大额≥100」筛选胶囊")
+        bigFilter.tap()
+        app.buttons["account-tx-filter-0"].firstMatch.tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // 5) 设置页账本完备度自检条（4.3 (86)）
+        app.tabBars.buttons["设置"].firstMatch.tap()
+        app.swipeUp()
+        let auditHealth = app.descendants(matching: .any).matching(identifier: "settings-audit-health").firstMatch
+        XCTAssertTrue(auditHealth.waitForExistence(timeout: 5), "设置页缺少账本自检完备度条")
+
+        app.terminate()
+    }
 }

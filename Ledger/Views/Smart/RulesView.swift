@@ -47,6 +47,9 @@ struct RulesView: View {
         let manual = filtered(rules.filter { !$0.isLearned })
         let learned = filtered(rules.filter(\.isLearned))
         let totalHits = rules.reduce(0) { $0 + $1.hitCount }
+        let validCatIDs = Set(categories.map { $0.id.uuidString })
+        let brokenRules = rules.filter { !$0.categoryID.isEmpty && !validCatIDs.contains($0.categoryID) }
+        let disabledRules = rules.filter { !$0.isEnabled }
         ThemedList {
             Section {
                 Toggle(isOn: $learnEnabled) {
@@ -60,6 +63,33 @@ struct RulesView: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: kindFilter) { _, _ in ReceiptHaptics.selection() }
+                }
+                if !brokenRules.isEmpty {
+                    Button(role: .destructive) {
+                        ReceiptHaptics.success()
+                        withAnimation(.snappy(duration: 0.24)) {
+                            for r in brokenRules { context.delete(r) }
+                            try? context.save()
+                        }
+                    } label: {
+                        Label("清理 \(brokenRules.count) 条分类已删除的失效规则", systemImage: "trash.slash")
+                            .font(.ui(.caption).weight(.semibold))
+                    }
+                    .accessibilityIdentifier("rules-clean-broken")
+                }
+                if !disabledRules.isEmpty {
+                    Button {
+                        ReceiptHaptics.success()
+                        withAnimation(.snappy(duration: 0.24)) {
+                            for r in disabledRules { r.isEnabled = true }
+                            try? context.save()
+                        }
+                    } label: {
+                        Label("一键恢复启用 \(disabledRules.count) 条停用规则", systemImage: "play.circle.fill")
+                            .font(.ui(.caption).weight(.semibold))
+                            .foregroundStyle(Color.themeAccent)
+                    }
+                    .accessibilityIdentifier("rules-enable-all")
                 }
             } footer: { ThemedSectionFooter {
                 Text("记账或修改记录时，记住「商户 → 分类 / 账户」。之后识图记账、快捷指令和账单导入会优先按规则分类，比关键词猜测更准。"

@@ -193,30 +193,74 @@ struct BudgetView: View {
             } }
 
             Section {
-                ForEach(expenseCategories) { c in
+                let overCategories = expenseCategories.filter { c in
+                    c.monthlyBudget > 0 && (spentByCategory[c.id] ?? 0) > c.monthlyBudget
+                }
+                if !overCategories.isEmpty {
                     Button {
-                        editText = c.monthlyBudget > 0 ? Money.plain(c.monthlyBudget) : ""
-                        editing = c
+                        ReceiptHaptics.success()
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                            for c in overCategories {
+                                let spent = spentByCategory[c.id] ?? 0
+                                c.monthlyBudget = Self.suggestedBudget(for: spent)
+                            }
+                            try? context.save()
+                        }
                     } label: {
-                        if let line = status.categories.first(where: { $0.id == c.id.uuidString }) {
-                            BudgetLineRow(line: line, compact: true).padding(.vertical, 2)
-                        } else {
-                            HStack(spacing: 10) {
-                                CategoryIcon(icon: c.icon, color: c.color, size: 28)
-                                Text(c.name)
-                                Spacer()
-                                Text("本月 \(Money.format(spentByCategory[c.id] ?? 0)) · 未设置")
-                                    .font(.ui(.caption))
-                                    .foregroundStyle(.secondary)
+                        Label("一键调平 \(overCategories.count) 个超支分类预算", systemImage: "wand.and.stars")
+                            .font(.ui(.caption).weight(.semibold))
+                            .foregroundStyle(Color.themeAccent)
+                    }
+                    .accessibilityIdentifier("budget-auto-balance-over")
+                }
+
+                ForEach(expenseCategories) { c in
+                    let spent = spentByCategory[c.id] ?? 0
+                    HStack(spacing: 8) {
+                        Button {
+                            editText = c.monthlyBudget > 0 ? Money.plain(c.monthlyBudget) : ""
+                            editing = c
+                        } label: {
+                            if let line = status.categories.first(where: { $0.id == c.id.uuidString }) {
+                                BudgetLineRow(line: line, compact: true).padding(.vertical, 2)
+                            } else {
+                                HStack(spacing: 10) {
+                                    CategoryIcon(icon: c.icon, color: c.color, size: 28)
+                                    Text(c.name)
+                                    Spacer()
+                                    Text("本月 \(Money.format(spent)) · 未设置")
+                                        .font(.ui(.caption))
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
+                        .tint(.primary)
+
+                        if c.monthlyBudget == 0 && spent > 0 {
+                            let suggested = Self.suggestedBudget(for: spent)
+                            Button {
+                                ReceiptHaptics.success()
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                                    c.monthlyBudget = suggested
+                                    try? context.save()
+                                }
+                            } label: {
+                                Text("建议 \(Money.compact(suggested))")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.themeAccent)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(Color.themeAccent.opacity(0.12)))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("budget-suggest-\(c.name)")
+                        }
                     }
-                    .tint(.primary)
                 }
             } header: { ThemedSectionHeader {
                 Text("分类月预算")
             } } footer: { ThemedSectionFooter {
-                Text("点分类设置预算。统计页会显示各分类的使用进度。")
+                Text("点分类设置预算，或点「建议」按本月消费向上取整一键设好。统计页会显示各分类的使用进度。")
             } }
 
             Section {
@@ -297,6 +341,11 @@ struct BudgetView: View {
                 .frame(maxWidth: 140)
                 .onChange(of: text.wrappedValue) { _, v in onChange(max(0, Money.parse(v) ?? 0)) }
         }
+    }
+
+    static func suggestedBudget(for spent: Double) -> Double {
+        let base = max(100.0, spent * 1.1)
+        return ceil(base / 100.0) * 100.0
     }
 }
 

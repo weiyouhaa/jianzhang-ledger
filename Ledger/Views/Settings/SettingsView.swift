@@ -678,6 +678,8 @@ struct SettingsView: View {
             .padding(.vertical, 10)
             .accessibilityIdentifier("settings-ledger-overview")
 
+            auditHealthRow
+
             receiptRule
             NavigationLink {
                 ChangeLogView()
@@ -751,6 +753,58 @@ struct SettingsView: View {
                 .foregroundStyle(theme.faint)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var auditHealthRow: some View {
+        if !records.isEmpty {
+            let unlinkedAccount = records.filter { $0.accountRef == nil && $0.kind != .adjustment }
+            let unlinkedCategory = records.filter { $0.category == nil && $0.kind.countsInStats }
+            let pct = Int((Double(max(0, records.count - unlinkedAccount.count)) / Double(max(1, records.count)) * 100).rounded())
+            let fallbackAcc = accounts.first(where: { $0.name == defaultAccount && !$0.isArchived })
+                ?? accounts.first(where: { !$0.isArchived && !$0.type.isLiability })
+            receiptRule
+            HStack(spacing: 8) {
+                Image(systemName: unlinkedAccount.isEmpty && unlinkedCategory.isEmpty ? "checkmark.shield.fill" : "wrench.and.screwdriver.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(unlinkedAccount.isEmpty && unlinkedCategory.isEmpty ? theme.income : theme.accent)
+                if unlinkedAccount.isEmpty && unlinkedCategory.isEmpty {
+                    Text("账本自检 100% 完备 · 全部流水已关联账户与分类")
+                        .font(theme.labelFont)
+                        .foregroundStyle(theme.faint)
+                        .lineLimit(1)
+                } else {
+                    Text("账户完备度 \(pct)% · \(unlinkedAccount.count) 笔未绑定账户")
+                        .font(theme.labelFont)
+                        .foregroundStyle(theme.faint)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if !unlinkedAccount.isEmpty, let acc = fallbackAcc {
+                    Button {
+                        ReceiptHaptics.success()
+                        withAnimation(.snappy(duration: 0.24)) {
+                            for r in unlinkedAccount {
+                                r.accountRef = acc
+                                r.account = acc.name
+                            }
+                            try? context.save()
+                        }
+                    } label: {
+                        Text("关联至\(acc.name)")
+                            .font(theme.labelFont.weight(.semibold))
+                            .foregroundStyle(theme.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(theme.accent.opacity(0.10)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings-fix-unlinked-accounts")
+                }
+            }
+            .padding(.vertical, 8)
+            .accessibilityIdentifier("settings-audit-health")
+        }
     }
 
     private func receiptCard<Content: View>(title: String, footer: String?, @ViewBuilder content: () -> Content) -> some View {

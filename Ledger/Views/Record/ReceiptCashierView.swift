@@ -98,6 +98,29 @@ struct ReceiptCashierView: View {
         return Array(out.prefix(8))
     }
 
+    /// 4.3 (80)：实时计算当前分类月度预算剩余 / 超支预警
+    private var categoryBudgetWarning: (text: String, isOver: Bool)? {
+        guard kind == .expense,
+              let cat = selectedCategory,
+              cat.monthlyBudget > 0,
+              let amt = parsedAmount,
+              amt > 0 else { return nil }
+        let cal = DateText.calendar
+        let mStart = cal.startOfMonth(for: date)
+        let mEnd = cal.date(byAdding: .month, value: 1, to: mStart) ?? mStart
+        let editingID = record?.id
+        let spent = (cat.records ?? [])
+            .filter { $0.id != editingID && $0.date >= mStart && $0.date < mEnd && $0.kind == .expense }
+            .reduce(0.0) { $0 + $1.amount }
+        let projected = spent + amt
+        if projected > cat.monthlyBudget {
+            return ("本笔入账后「\(cat.name)」超月预算 \(Money.format(projected - cat.monthlyBudget))", true)
+        } else if projected >= cat.monthlyBudget * 0.80 {
+            return ("本笔后「\(cat.name)」月预算余 \(Money.format(cat.monthlyBudget - projected))", false)
+        }
+        return nil
+    }
+
     private var canStamp: Bool {
         guard let a = parsedAmount, a > 0 else { return false }
         if kind == .transfer { return accountID != nil && toAccountID != nil && accountID != toAccountID }
@@ -166,14 +189,17 @@ struct ReceiptCashierView: View {
                 if startInOCRMode { submode = .ocr }
                 date = initialDate
                 bootstrapDefaults()
-                if record == nil {
-                    let vocab = DataStore.ocrVocabulary(categories: allCategories, accounts: allAccounts, isDecoy: SessionManager.shared.isDecoy)
-                    AppleIntelligenceExtractor.prewarm(vocabulary: vocab)
-                }
+                RunLog.shared.log(.info, "cashier-open", "打开收银台（\(record == nil ? "新建" : "编辑")）")
+                // 只有真要识图时才预热端侧模型：手工记账（含「立即还款」）不在开票时创建模型会话
+                if record == nil, submode == .ocr { prewarmModelIfNeeded() }
             }
             .onChange(of: photoItems) { _, items in
                 guard !items.isEmpty else { return }
                 Task { await recognizeBatch(items) }
+            }
+            .onChange(of: submode) { _, newValue in
+                // 切到「📷 截屏识图」时才预热，选图期间完成 KV 预计算
+                if newValue == .ocr, record == nil { prewarmModelIfNeeded() }
             }
             .onChange(of: kind) { _, _ in
                 if !categories.contains(where: { $0.id == selectedCategoryID }) {
@@ -406,6 +432,25 @@ struct ReceiptCashierView: View {
                     }
                     .padding(.vertical, 2)
                 }
+            }
+
+            if let warn = categoryBudgetWarning {
+                let tint = warn.isOver ? theme.accent : theme.caution
+                HStack(spacing: 6) {
+                    Image(systemName: warn.isOver ? "exclamationmark.triangle.fill" : "gauge.with.dots.needle.67percent")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(warn.text)
+                        .font(theme.labelFont)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+                .foregroundStyle(tint)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 5).fill(tint.opacity(0.10)))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(tint.opacity(0.42), lineWidth: 1))
+                .transition(.opacity.combined(with: .move(edge: .top)))
+                .accessibilityIdentifier("cashier-budget-warning")
             }
 
             ThemedDashedRule()
@@ -946,7 +991,12 @@ struct ReceiptCashierView: View {
                     HStack(spacing: 6) {
                         ForEach(suggestedMerchants, id: \.self) { m in
                             Button {
+                                ReceiptHaptics.selection()
                                 inlineDraft = m
+                                withAnimation(.snappy(duration: 0.22)) {
+                                    applyInline()
+                                    editingField = nil
+                                }
                             } label: {
                                 Text(m)
                                     .font(theme.labelFont)
@@ -1160,6 +1210,12 @@ struct ReceiptCashierView: View {
         if let a = parsedAmount { return Money.format(a) }
         if amountText.isEmpty { return "¥0.00" }
         return "¥" + amountText
+    }
+    /// 识图前的端侧模型预热：只在真正要识别时调用（不再在打开收银台时创建会话）
+    private func prewarmModelIfNeeded() {
+        let vocab = DataStore.ocrVocabulary(categories: allCategories, accounts: allAccounts,
+                                            isDecoy: SessionManager.shared.isDecoy)
+        AppleIntelligenceExtractor.prewarm(vocabulary: vocab)
     }
 
     private func bootstrapDefaults() {

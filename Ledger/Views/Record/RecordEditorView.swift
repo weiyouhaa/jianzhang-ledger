@@ -420,11 +420,11 @@ struct RecordEditorView: View {
             .onAppear {
                 if startInOCRMode { editorSubmode = .ocr }
                 load()
-                if record == nil {
-                    // 预加载端侧模型（带当前分类与账户词表），选图识别时直接复用已预热会话
-                    let vocab = DataStore.ocrVocabulary(categories: allCategories, accounts: allAccounts, isDecoy: SessionManager.shared.isDecoy)
-                    AppleIntelligenceExtractor.prewarm(vocabulary: vocab)
-                }
+                // 只有真要识图时才预热端侧模型（选图期间完成 KV 预计算），手工记账 / 还款不创建会话
+                if record == nil, editorSubmode == .ocr { prewarmModelIfNeeded() }
+            }
+            .onChange(of: editorSubmode) { _, newValue in
+                if newValue == .ocr, record == nil { prewarmModelIfNeeded() }
             }
             .onChange(of: kind) { _, newKind in
                 if newKind != .expense { repayMode = false }
@@ -812,6 +812,13 @@ struct RecordEditorView: View {
     }
 
     // MARK: - 数据
+
+    /// 识图前的端侧模型预热（带当前分类与账户词表）：只在真正进入识图模式时调用
+    private func prewarmModelIfNeeded() {
+        let vocab = DataStore.ocrVocabulary(categories: allCategories, accounts: allAccounts,
+                                            isDecoy: SessionManager.shared.isDecoy)
+        AppleIntelligenceExtractor.prewarm(vocabulary: vocab)
+    }
 
     private func load() {
         guard !didLoad else { return }
